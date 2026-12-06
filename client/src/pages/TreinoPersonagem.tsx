@@ -7,12 +7,13 @@ import { useState } from "react";
 import { Streamdown } from "streamdown";
 import { toast } from "sonner";
 
-type GoalPeriod = "3_meses" | "6_meses" | "1_ano";
+type GoalPeriodPreset = "3_meses" | "6_meses" | "1_ano" | "outros";
 
-const GOAL_PERIODS: { value: GoalPeriod; label: string; description: string }[] = [
+const GOAL_PERIODS: { value: GoalPeriodPreset; label: string; description: string }[] = [
   { value: "3_meses", label: "3 meses", description: "Transformação rápida" },
   { value: "6_meses", label: "6 meses", description: "Resultado sólido" },
   { value: "1_ano", label: "1 ano", description: "Transformação completa" },
+  { value: "outros", label: "Outros", description: "Definir prazo" },
 ];
 
 const PRESETS = [
@@ -66,7 +67,8 @@ function parseDays(plan: string): ParsedDay[] {
 export default function TreinoPersonagem() {
   const [input, setInput] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
-  const [goalPeriod, setGoalPeriod] = useState<GoalPeriod>("6_meses");
+  const [goalPreset, setGoalPreset] = useState<GoalPeriodPreset>("6_meses");
+  const [customGoal, setCustomGoal] = useState("");
   const [generatedPlan, setGeneratedPlan] = useState<string | null>(null);
   const [referenceName, setReferenceName] = useState<string | null>(null);
   const [parsedDays, setParsedDays] = useState<ParsedDay[]>([]);
@@ -99,16 +101,24 @@ export default function TreinoPersonagem() {
     onError: (err) => toast.error(err.message),
   });
 
+  const resolvedGoalPeriod = goalPreset === "outros"
+    ? customGoal.trim() || "período personalizado"
+    : GOAL_PERIODS.find(g => g.value === goalPreset)?.label ?? "6 meses";
+
   const handleGenerate = (name?: string) => {
     const target = name ?? input.trim();
     if (!target) {
       toast.error("Digite ou escolha uma referência.");
       return;
     }
+    if (goalPreset === "outros" && !customGoal.trim()) {
+      toast.error("Digite o prazo desejado.");
+      return;
+    }
     setGeneratedPlan(null);
     setSaved(false);
     setParsedDays([]);
-    generateMutation.mutate({ referenceName: target, goalPeriod });
+    generateMutation.mutate({ referenceName: target, goalPeriod: resolvedGoalPeriod });
   };
 
   const handleSelectPreset = (label: string) => {
@@ -120,12 +130,12 @@ export default function TreinoPersonagem() {
     if (!generatedPlan || !referenceName) return;
 
     const dateStr = new Date().toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric" });
-    const goalLabel = GOAL_PERIODS.find(g => g.value === goalPeriod)?.label ?? goalPeriod;
+    const goalLabel = resolvedGoalPeriod;
 
     if (parsedDays.length > 0) {
       savePersonagemDaysMutation.mutate({
         referenceName,
-        goalPeriod,
+        goalPeriod: resolvedGoalPeriod,
         days: parsedDays.map((day) => ({
           title: `${day.title} — ${referenceName} (${dateStr})`,
           content: day.content,
@@ -136,7 +146,7 @@ export default function TreinoPersonagem() {
       // Fallback: save as single entry
       savePersonagemDaysMutation.mutate({
         referenceName,
-        goalPeriod,
+        goalPeriod: resolvedGoalPeriod,
         days: [{
           title: `Treino Inspirado: ${referenceName} ${goalLabel} (${dateStr})`,
           content: generatedPlan,
@@ -189,20 +199,35 @@ export default function TreinoPersonagem() {
                   {GOAL_PERIODS.map((opt) => (
                     <button
                       key={opt.value}
-                      onClick={() => setGoalPeriod(opt.value)}
+                      onClick={() => setGoalPreset(opt.value)}
                       className={`flex flex-col items-center px-5 py-2.5 rounded-lg text-sm border transition-colors ${
-                        goalPeriod === opt.value
+                        goalPreset === opt.value
                           ? "bg-primary text-primary-foreground border-primary"
                           : "bg-card border-border hover:border-primary/50 hover:bg-primary/5"
                       }`}
                     >
                       <span className="font-semibold">{opt.label}</span>
-                      <span className={`text-xs mt-0.5 ${goalPeriod === opt.value ? "opacity-80" : "text-muted-foreground"}`}>
+                      <span className={`text-xs mt-0.5 ${goalPreset === opt.value ? "opacity-80" : "text-muted-foreground"}`}>
                         {opt.description}
                       </span>
                     </button>
                   ))}
                 </div>
+                {goalPreset === "outros" && (
+                  <div className="mt-3 flex gap-2 items-center">
+                    <Input
+                      placeholder="Ex: 2 meses, 8 semanas, 45 dias..."
+                      className="max-w-xs"
+                      value={customGoal}
+                      onChange={(e) => setCustomGoal(e.target.value)}
+                      onKeyDown={(e) => e.key === "Enter" && input.trim() && handleGenerate()}
+                      autoFocus
+                    />
+                    {customGoal.trim() && (
+                      <span className="text-sm text-muted-foreground">→ programa de {customGoal.trim()}</span>
+                    )}
+                  </div>
+                )}
               </CardContent>
             </Card>
 
@@ -293,7 +318,7 @@ export default function TreinoPersonagem() {
                 </CardTitle>
                 <CardDescription className="flex items-center gap-2">
                   <Calendar className="w-3.5 h-3.5" />
-                  Programa de {GOAL_PERIODS.find(g => g.value === goalPeriod)?.label}
+                  Programa de {resolvedGoalPeriod}
                   {parsedDays.length > 1 && (
                     <>
                       <span className="text-muted-foreground">·</span>

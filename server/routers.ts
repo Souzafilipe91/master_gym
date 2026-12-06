@@ -370,7 +370,7 @@ export const appRouter = router({
     generateWorkoutByReference: protectedProcedure
       .input(z.object({
         referenceName: z.string().min(1).max(100),
-        goalPeriod: z.enum(["3_meses", "6_meses", "1_ano"]).default("6_meses"),
+        goalPeriod: z.string().min(1).max(50).default("6 meses"),
       }))
       .mutation(async ({ ctx, input }) => {
         const anamnese = await db.getAnamneseByUserId(ctx.user.id);
@@ -380,7 +380,7 @@ export const appRouter = router({
 
         const { invokeLLM } = await import("./_core/llm");
 
-        const goalPeriodLabel = input.goalPeriod === "3_meses" ? "3 meses" : input.goalPeriod === "6_meses" ? "6 meses" : "1 ano";
+        const goalPeriodLabel = input.goalPeriod;
         const availableDays = anamnese.availableDays ?? 4;
 
         const prompt = `O aluno quer conquistar um físico semelhante ao de **${input.referenceName}** e tem **${goalPeriodLabel}** para chegar ao resultado.
