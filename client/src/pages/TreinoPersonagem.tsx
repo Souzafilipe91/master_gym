@@ -2,10 +2,18 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { trpc } from "@/lib/trpc";
-import { Clapperboard, Loader2, BookmarkPlus, Bookmark, RefreshCw, Search } from "lucide-react";
+import { Clapperboard, Loader2, BookmarkPlus, Bookmark, RefreshCw, Search, Calendar, Layers } from "lucide-react";
 import { useState } from "react";
 import { Streamdown } from "streamdown";
 import { toast } from "sonner";
+
+type GoalPeriod = "3_meses" | "6_meses" | "1_ano";
+
+const GOAL_PERIODS: { value: GoalPeriod; label: string; description: string }[] = [
+  { value: "3_meses", label: "3 meses", description: "Transformação rápida" },
+  { value: "6_meses", label: "6 meses", description: "Resultado sólido" },
+  { value: "1_ano", label: "1 ano", description: "Transformação completa" },
+];
 
 const PRESETS = [
   { label: "Thor", emoji: "⚡", category: "Personagem" },
@@ -22,18 +30,56 @@ const PRESETS = [
   { label: "Jeff Cavaliere", emoji: "💪", category: "Atleta" },
 ];
 
+interface ParsedDay {
+  title: string;
+  content: string;
+  isCalistenia: boolean;
+  dayNumber: number;
+}
+
+function parseDays(plan: string): ParsedDay[] {
+  // Match all "## 🗓️ DIA N" headers
+  const dayHeaderRegex = /## 🗓️ DIA (\d+)[^\n]*/g;
+  const matches = Array.from(plan.matchAll(dayHeaderRegex));
+
+  if (matches.length === 0) return [];
+
+  const nutritionIdx = plan.search(/\n## 🥗/);
+
+  return matches.map((match, idx) => {
+    const headerEnd = match.index! + match[0].length;
+    const nextMatch = matches[idx + 1];
+    const end = nextMatch
+      ? nextMatch.index!
+      : nutritionIdx > -1
+        ? nutritionIdx
+        : plan.length;
+
+    const title = match[0].replace("## 🗓️ ", "").trim();
+    const content = plan.slice(headerEnd, end).trim();
+    const isCalistenia = title.toLowerCase().includes("calistenia");
+
+    return { title, content, isCalistenia, dayNumber: parseInt(match[1], 10) };
+  });
+}
+
 export default function TreinoPersonagem() {
   const [input, setInput] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
+  const [goalPeriod, setGoalPeriod] = useState<GoalPeriod>("6_meses");
   const [generatedPlan, setGeneratedPlan] = useState<string | null>(null);
   const [referenceName, setReferenceName] = useState<string | null>(null);
+  const [parsedDays, setParsedDays] = useState<ParsedDay[]>([]);
   const [saved, setSaved] = useState(false);
 
   const generateMutation = trpc.anamnese.generateWorkoutByReference.useMutation({
     onSuccess: (data) => {
-      setGeneratedPlan(String(data.workoutPlan));
+      const plan = String(data.workoutPlan);
+      setGeneratedPlan(plan);
       setReferenceName(data.referenceName);
       setSaved(false);
+      const days = parseDays(plan);
+      setParsedDays(days);
       toast.success("Treino gerado com sucesso!");
     },
     onError: (error) => {
@@ -41,10 +87,14 @@ export default function TreinoPersonagem() {
     },
   });
 
-  const saveMutation = trpc.savedWorkouts.save.useMutation({
-    onSuccess: () => {
+  const savePersonagemDaysMutation = trpc.savedWorkouts.savePersonagemDays.useMutation({
+    onSuccess: (data) => {
       setSaved(true);
-      toast.success("Treino salvo em Treinos Salvos!");
+      toast.success(
+        data.count > 1
+          ? `${data.count} dias salvos em Treinos Salvos!`
+          : "Treino salvo em Treinos Salvos!"
+      );
     },
     onError: (err) => toast.error(err.message),
   });
@@ -57,7 +107,8 @@ export default function TreinoPersonagem() {
     }
     setGeneratedPlan(null);
     setSaved(false);
-    generateMutation.mutate({ referenceName: target });
+    setParsedDays([]);
+    generateMutation.mutate({ referenceName: target, goalPeriod });
   };
 
   const handleSelectPreset = (label: string) => {
@@ -67,20 +118,43 @@ export default function TreinoPersonagem() {
 
   const handleSave = () => {
     if (!generatedPlan || !referenceName) return;
+
     const dateStr = new Date().toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric" });
-    saveMutation.mutate({
-      type: "musculacao",
-      title: `Treino Inspirado: ${referenceName} (${dateStr})`,
-      content: generatedPlan,
-    });
+    const goalLabel = GOAL_PERIODS.find(g => g.value === goalPeriod)?.label ?? goalPeriod;
+
+    if (parsedDays.length > 0) {
+      savePersonagemDaysMutation.mutate({
+        referenceName,
+        goalPeriod,
+        days: parsedDays.map((day) => ({
+          title: `${day.title} — ${referenceName} (${dateStr})`,
+          content: day.content,
+          focus: day.isCalistenia ? "calistenia" : "musculacao",
+        })),
+      });
+    } else {
+      // Fallback: save as single entry
+      savePersonagemDaysMutation.mutate({
+        referenceName,
+        goalPeriod,
+        days: [{
+          title: `Treino Inspirado: ${referenceName} ${goalLabel} (${dateStr})`,
+          content: generatedPlan,
+          focus: "musculacao",
+        }],
+      });
+    }
   };
 
   const handleReset = () => {
     setGeneratedPlan(null);
     setReferenceName(null);
     setSaved(false);
+    setParsedDays([]);
     setInput(selected ?? "");
   };
+
+  const isSaving = savePersonagemDaysMutation.isPending;
 
   return (
     <div className="min-h-screen bg-background">
@@ -101,6 +175,37 @@ export default function TreinoPersonagem() {
         {/* Configuração */}
         {!generatedPlan && !generateMutation.isPending && (
           <div className="space-y-6">
+            {/* Goal period */}
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base flex items-center gap-2">
+                  <Calendar className="w-4 h-4 text-primary" />
+                  Qual é o seu prazo?
+                </CardTitle>
+                <CardDescription>O programa será adaptado para maximizar resultados nesse período</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="flex gap-2 flex-wrap">
+                  {GOAL_PERIODS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      onClick={() => setGoalPeriod(opt.value)}
+                      className={`flex flex-col items-center px-5 py-2.5 rounded-lg text-sm border transition-colors ${
+                        goalPeriod === opt.value
+                          ? "bg-primary text-primary-foreground border-primary"
+                          : "bg-card border-border hover:border-primary/50 hover:bg-primary/5"
+                      }`}
+                    >
+                      <span className="font-semibold">{opt.label}</span>
+                      <span className={`text-xs mt-0.5 ${goalPeriod === opt.value ? "opacity-80" : "text-muted-foreground"}`}>
+                        {opt.description}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+
             {/* Input livre */}
             <Card>
               <CardHeader>
@@ -186,8 +291,17 @@ export default function TreinoPersonagem() {
                   <Clapperboard className="w-5 h-5 text-primary" />
                   Treino Inspirado em {referenceName}
                 </CardTitle>
-                <CardDescription>
-                  Programa adaptado à sua anamnese com foco no físico de referência
+                <CardDescription className="flex items-center gap-2">
+                  <Calendar className="w-3.5 h-3.5" />
+                  Programa de {GOAL_PERIODS.find(g => g.value === goalPeriod)?.label}
+                  {parsedDays.length > 1 && (
+                    <>
+                      <span className="text-muted-foreground">·</span>
+                      <Layers className="w-3.5 h-3.5" />
+                      {parsedDays.length} dias detectados
+                      {parsedDays.some(d => d.isCalistenia) && " (inclui calistenia)"}
+                    </>
+                  )}
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -198,18 +312,28 @@ export default function TreinoPersonagem() {
                   </Button>
                   <Button
                     onClick={handleSave}
-                    disabled={saveMutation.isPending || saved}
+                    disabled={isSaving || saved}
                     variant={saved ? "secondary" : "default"}
                   >
                     {saved ? (
                       <><Bookmark className="w-4 h-4 mr-2 fill-current" />Salvo</>
-                    ) : saveMutation.isPending ? (
+                    ) : isSaving ? (
                       <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Salvando...</>
+                    ) : parsedDays.length > 1 ? (
+                      <><BookmarkPlus className="w-4 h-4 mr-2" />Salvar {parsedDays.length} dias</>
                     ) : (
                       <><BookmarkPlus className="w-4 h-4 mr-2" />Salvar Treino</>
                     )}
                   </Button>
                 </div>
+                {parsedDays.length > 1 && !saved && (
+                  <p className="text-xs text-muted-foreground mt-3">
+                    Cada dia será salvo separadamente em Treinos Salvos
+                    {parsedDays.filter(d => d.isCalistenia).length > 0 &&
+                      ` (${parsedDays.filter(d => d.isCalistenia).length} dia(s) de calistenia incluídos)`
+                    }
+                  </p>
+                )}
               </CardContent>
             </Card>
 

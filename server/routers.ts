@@ -370,6 +370,7 @@ export const appRouter = router({
     generateWorkoutByReference: protectedProcedure
       .input(z.object({
         referenceName: z.string().min(1).max(100),
+        goalPeriod: z.enum(["3_meses", "6_meses", "1_ano"]).default("6_meses"),
       }))
       .mutation(async ({ ctx, input }) => {
         const anamnese = await db.getAnamneseByUserId(ctx.user.id);
@@ -379,7 +380,10 @@ export const appRouter = router({
 
         const { invokeLLM } = await import("./_core/llm");
 
-        const prompt = `O aluno quer conquistar um físico semelhante ao de **${input.referenceName}**.
+        const goalPeriodLabel = input.goalPeriod === "3_meses" ? "3 meses" : input.goalPeriod === "6_meses" ? "6 meses" : "1 ano";
+        const availableDays = anamnese.availableDays ?? 4;
+
+        const prompt = `O aluno quer conquistar um físico semelhante ao de **${input.referenceName}** e tem **${goalPeriodLabel}** para chegar ao resultado.
 
 DADOS DO ALUNO:
 - Idade: ${anamnese.age} anos
@@ -397,7 +401,7 @@ EXPERIÊNCIA E RESTRIÇÕES:
 - Exercícios a evitar: ${anamnese.exerciseRestrictions || "Nenhum"}
 
 DISPONIBILIDADE:
-- Dias por semana: ${anamnese.availableDays}
+- Dias por semana: ${availableDays}
 - Duração da sessão: ${anamnese.sessionDuration}
 
 ESTILO DE VIDA:
@@ -405,17 +409,33 @@ ESTILO DE VIDA:
 - Dieta: ${anamnese.dietType}
 - Suplementação: ${anamnese.supplementation || "Nenhuma"}
 
-Crie um programa de musculação completo com as seguintes seções:
+Crie um programa completo com as seguintes seções:
 
 ## 🎯 O Físico de ${input.referenceName}
-Descreva as características físicas conhecidas de ${input.referenceName} — grupos musculares em destaque, nível de definição, proporções, e o que torna esse físico reconhecível. Seja específico e técnico (ex: "deltoides bem desenvolvidos com grande separação, peitoral alto e espesso, cintura fina").
+Descreva as características físicas conhecidas de ${input.referenceName} — grupos musculares em destaque, nível de definição, proporções, e o que torna esse físico reconhecível. Seja específico e técnico.
 
 ## 📐 Estratégia para Chegar Lá
-Explique como o aluno, partindo do perfil acima, deve focar seus esforços. Quais músculos priorizar, qual fase (bulk/cut/recomposição) faz mais sentido agora e por quê.
+Levando em conta o prazo de **${goalPeriodLabel}**, explique: qual fase (bulk/cut/recomposição) faz mais sentido agora e por quê; quais grupos musculares priorizar; se vale incluir dias de calistenia para acelerar a definição/funcionalidade.
 
 ## 💪 Programa de Treino Inspirado em ${input.referenceName}
 
-Crie ${anamnese.availableDays ?? "4"} dias de treino priorizando os grupos musculares que definem o físico de ${input.referenceName}, respeitando TODAS as restrições do aluno.
+O aluno treina ${availableDays} dias por semana. Analise se o físico de ${input.referenceName} exige:
+- Treino de 1 único dia fullbody (se ${availableDays} <= 2 dias), OU
+- Divisão em ${availableDays} dias por grupo muscular (recomendado para ${availableDays} >= 3 dias)
+
+Se incluir dias de calistenia (ex: pull-ups, dips, paralelas, argolas) em 1-2 dias da semana ajudar a chegar ao físico de ${input.referenceName} mais rápido (ex: físico de ginasta, atleta funcional, luta), inclua-os como dias dedicados.
+
+**OBRIGATÓRIO: use EXATAMENTE este formato para separar cada dia:**
+
+## 🗓️ DIA 1 — [Nome do Grupo/Treino]
+[exercícios do dia 1]
+
+## 🗓️ DIA 2 — [Nome do Grupo/Treino]
+[exercícios do dia 2]
+
+(continue para todos os ${availableDays} dias)
+
+Se algum dia for de calistenia, indique: **## 🗓️ DIA N — [Nome] (Calistenia)**
 
 Para cada exercício use EXATAMENTE este formato:
 
@@ -425,10 +445,10 @@ Para cada exercício use EXATAMENTE este formato:
 **Por que está aqui:** Como esse exercício contribui para o físico de ${input.referenceName}.
 
 ## 🥗 Nutrição para o Objetivo
-Orientações de dieta e macros específicas para alcançar o físico de referência, considerando o perfil do aluno.
+Orientações de dieta e macros específicas para alcançar o físico de referência em ${goalPeriodLabel}, considerando o perfil do aluno.
 
-## 📈 Progressão — 12 Semanas
-Dividida em 3 fases de 4 semanas: o que muda em cada fase para aproximar o aluno do objetivo.
+## 📈 Progressão — ${goalPeriodLabel}
+Divida em fases cobrindo todo o período de ${goalPeriodLabel}: o que muda em cada fase para aproximar o aluno do objetivo.
 
 Use emojis. Não use tabelas, apenas o formato ### para cada exercício. Responda em português do Brasil.`;
 
@@ -442,7 +462,7 @@ Use emojis. Não use tabelas, apenas o formato ### para cada exercício. Respond
 
         const workoutPlan = response.choices[0]?.message?.content || "Erro ao gerar treino";
 
-        return { success: true, workoutPlan, referenceName: input.referenceName };
+        return { success: true, workoutPlan, referenceName: input.referenceName, goalPeriod: input.goalPeriod };
       }),
     generateWorkout: protectedProcedure
       .input(z.object({
@@ -565,6 +585,37 @@ Não use tabelas, apenas o formato de cabeçalho ### para cada exercício. Forma
       .input(z.object({ id: z.number() }))
       .query(async ({ ctx, input }) => {
         return await db.getSavedAiWorkoutById(input.id, ctx.user.id);
+      }),
+    savePersonagemDays: protectedProcedure
+      .input(z.object({
+        referenceName: z.string().min(1).max(100),
+        goalPeriod: z.string(),
+        days: z.array(z.object({
+          title: z.string().min(1),
+          content: z.string().min(1),
+          focus: z.string().optional(),
+        })),
+      }))
+      .mutation(async ({ ctx, input }) => {
+        // Delete only previously saved days for this specific reference (not all musculacao)
+        const existing = await db.getSavedAiWorkouts(ctx.user.id, "musculacao");
+        const toDelete = existing.filter(w => w.athleteName === input.referenceName);
+        for (const w of toDelete) {
+          await db.deleteSavedAiWorkout(w.id, ctx.user.id);
+        }
+        const saved = [];
+        for (const day of input.days) {
+          const result = await db.saveAiWorkout({
+            userId: ctx.user.id,
+            type: "musculacao",
+            title: day.title,
+            content: day.content,
+            athleteName: input.referenceName,
+            focus: day.focus,
+          });
+          saved.push(result);
+        }
+        return { success: true, ids: saved.map(s => s.id), count: saved.length };
       }),
     delete: protectedProcedure
       .input(z.object({ id: z.number() }))
