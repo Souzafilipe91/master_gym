@@ -1,5 +1,5 @@
-const CACHE_NAME = 'gym-master-v7';
-const DATA_CACHE_NAME = 'gym-master-data-v7';
+const CACHE_NAME = 'gym-master-v8';
+const DATA_CACHE_NAME = 'gym-master-data-v8';
 
 const urlsToCache = [
   '/',
@@ -64,7 +64,7 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Fetch com timeout — se a rede não responder em `ms` ms, rejeita
+// Fetch com timeout
 function fetchWithTimeout(request, ms) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('timeout')), ms);
@@ -73,6 +73,17 @@ function fetchWithTimeout(request, ms) {
       (err) => { clearTimeout(timer); reject(err); }
     );
   });
+}
+
+// Extrai URLs de assets (/assets/...) de um HTML string
+function extractAssetUrls(html) {
+  const pattern = /(?:src|href)="(\/assets\/[^"]+)"/g;
+  const urls = [];
+  let match;
+  while ((match = pattern.exec(html)) !== null) {
+    if (!urls.includes(match[1])) urls.push(match[1]);
+  }
+  return urls;
 }
 
 // Fetch event
@@ -118,26 +129,47 @@ self.addEventListener('fetch', (event) => {
     );
   } else if (event.request.mode === 'navigate') {
     // Stale-while-revalidate para navegação HTML:
-    // 1. Serve do cache imediatamente se disponível (sem tela branca no iPhone)
-    // 2. Busca da rede em background e atualiza o cache
-    // 3. Se não há cache, aguarda a rede com timeout de 5s
+    // 1. Serve do cache imediatamente se disponível
+    // 2. Busca da rede em background — ao receber nova versão do HTML,
+    //    pré-cacheia TODOS os assets referenciados antes de atualizar o cache
+    // 3. Se não há cache, aguarda a rede
     event.respondWith(
       caches.open(CACHE_NAME).then((cache) => {
         return cache.match('/').then((cachedResponse) => {
-          const networkFetch = fetchWithTimeout(event.request, 5000)
-            .then((networkResponse) => {
+          const networkFetch = fetchWithTimeout(event.request, 8000)
+            .then(async (networkResponse) => {
               if (networkResponse && networkResponse.status === 200) {
-                cache.put('/', networkResponse.clone());
+                // Clonar antes de consumir o body
+                const responseToCache = networkResponse.clone();
+                const responseForParsing = networkResponse.clone();
+
+                // Pré-cachear assets referenciados no novo HTML antes de atualizar o cache
+                // Isso evita: "novo index.html cached, mas novos bundles não estão no cache"
+                try {
+                  const html = await responseForParsing.text();
+                  const assetUrls = extractAssetUrls(html);
+
+                  await Promise.allSettled(
+                    assetUrls.map(assetUrl =>
+                      fetch(assetUrl)
+                        .then(r => { if (r.ok) cache.put(assetUrl, r.clone()); })
+                        .catch(() => {})
+                    )
+                  );
+                } catch (e) {
+                  // Parsing falhou — continua mesmo assim
+                }
+
+                // Atualiza o cache do index.html SÓ DEPOIS de cachear os assets
+                cache.put('/', responseToCache);
               }
               return networkResponse;
             })
             .catch(() => {
-              // Rede falhou ou timeout — retornar cache se disponível
               return cachedResponse || new Response('Offline', { status: 503 });
             });
 
-          // Se temos cache, serve imediatamente e atualiza em background
-          // Se não temos cache, espera a rede
+          // Serve do cache imediatamente; atualiza em background
           return cachedResponse || networkFetch;
         });
       })
