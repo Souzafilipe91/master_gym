@@ -39,24 +39,27 @@ interface ParsedDay {
 }
 
 function parseDays(plan: string): ParsedDay[] {
-  // Match all "## 🗓️ DIA N" headers
-  const dayHeaderRegex = /## 🗓️ DIA (\d+)[^\n]*/g;
+  // ️? makes the variation selector optional — LLMs sometimes omit it
+  const dayHeaderRegex = /## 🗓️?\s*DIA\s*(\d+)[^\n]*/g;
   const matches = Array.from(plan.matchAll(dayHeaderRegex));
 
   if (matches.length === 0) return [];
 
-  const nutritionIdx = plan.search(/\n## 🥗/);
-
   return matches.map((match, idx) => {
     const headerEnd = match.index! + match[0].length;
     const nextMatch = matches[idx + 1];
-    const end = nextMatch
-      ? nextMatch.index!
-      : nutritionIdx > -1
-        ? nutritionIdx
-        : plan.length;
 
-    const title = match[0].replace("## 🗓️ ", "").trim();
+    let end: number;
+    if (nextMatch) {
+      end = nextMatch.index!;
+    } else {
+      // Último dia: cortar na próxima seção ## que vier depois do header
+      // (seja nutrição, progressão, ou qualquer outra) — independente da ordem
+      const nextSectionIdx = plan.indexOf('\n## ', headerEnd);
+      end = nextSectionIdx > -1 ? nextSectionIdx : plan.length;
+    }
+
+    const title = match[0].replace(/## 🗓️?\s*/, "").trim();
     const content = plan.slice(headerEnd, end).trim();
     const isCalistenia = title.toLowerCase().includes("calistenia");
 
@@ -133,10 +136,15 @@ export default function TreinoPersonagem() {
     const goalLabel = resolvedGoalPeriod;
 
     if (parsedDays.length > 0) {
+      const validDays = parsedDays.filter(d => d.content.length > 0);
+      if (validDays.length === 0) {
+        toast.error("Nenhum dia com conteúdo detectado. Tente gerar novamente.");
+        return;
+      }
       savePersonagemDaysMutation.mutate({
         referenceName,
         goalPeriod: resolvedGoalPeriod,
-        days: parsedDays.map((day) => ({
+        days: validDays.map((day) => ({
           title: `${day.title} — ${referenceName} (${dateStr})`,
           content: day.content,
           focus: day.isCalistenia ? "calistenia" : "musculacao",
@@ -319,11 +327,11 @@ export default function TreinoPersonagem() {
                 <CardDescription className="flex items-center gap-2">
                   <Calendar className="w-3.5 h-3.5" />
                   Programa de {resolvedGoalPeriod}
-                  {parsedDays.length > 1 && (
+                  {parsedDays.filter(d => d.content.length > 0).length > 1 && (
                     <>
                       <span className="text-muted-foreground">·</span>
                       <Layers className="w-3.5 h-3.5" />
-                      {parsedDays.length} dias detectados
+                      {parsedDays.filter(d => d.content.length > 0).length} dias detectados
                       {parsedDays.some(d => d.isCalistenia) && " (inclui calistenia)"}
                     </>
                   )}
@@ -344,18 +352,18 @@ export default function TreinoPersonagem() {
                       <><Bookmark className="w-4 h-4 mr-2 fill-current" />Salvo</>
                     ) : isSaving ? (
                       <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Salvando...</>
-                    ) : parsedDays.length > 1 ? (
-                      <><BookmarkPlus className="w-4 h-4 mr-2" />Salvar {parsedDays.length} dias</>
+                    ) : parsedDays.filter(d => d.content.length > 0).length > 1 ? (
+                      <><BookmarkPlus className="w-4 h-4 mr-2" />Salvar {parsedDays.filter(d => d.content.length > 0).length} dias</>
                     ) : (
                       <><BookmarkPlus className="w-4 h-4 mr-2" />Salvar Treino</>
                     )}
                   </Button>
                 </div>
-                {parsedDays.length > 1 && !saved && (
+                {parsedDays.filter(d => d.content.length > 0).length > 1 && !saved && (
                   <p className="text-xs text-muted-foreground mt-3">
                     Cada dia será salvo separadamente em Treinos Salvos
-                    {parsedDays.filter(d => d.isCalistenia).length > 0 &&
-                      ` (${parsedDays.filter(d => d.isCalistenia).length} dia(s) de calistenia incluídos)`
+                    {parsedDays.filter(d => d.isCalistenia && d.content.length > 0).length > 0 &&
+                      ` (${parsedDays.filter(d => d.isCalistenia && d.content.length > 0).length} dia(s) de calistenia incluídos)`
                     }
                   </p>
                 )}
