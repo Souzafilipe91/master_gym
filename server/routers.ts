@@ -597,9 +597,15 @@ Não use tabelas, apenas o formato de cabeçalho ### para cada exercício. Forma
         })),
       }))
       .mutation(async ({ ctx, input }) => {
-        // Delete only previously saved days for this specific reference (not all musculacao)
-        const existing = await db.getSavedAiWorkouts(ctx.user.id, "musculacao");
-        const toDelete = existing.filter(w => w.athleteName === input.referenceName);
+        // Delete previously saved days for this reference (both musculacao and calistenia)
+        const [existingMusc, existingCal] = await Promise.all([
+          db.getSavedAiWorkouts(ctx.user.id, "musculacao"),
+          db.getSavedAiWorkouts(ctx.user.id, "calistenia"),
+        ]);
+        const toDelete = [
+          ...existingMusc.filter(w => w.athleteName === input.referenceName),
+          ...existingCal.filter(w => w.athleteName === input.referenceName),
+        ];
         for (const w of toDelete) {
           await db.deleteSavedAiWorkout(w.id, ctx.user.id);
         }
@@ -607,7 +613,7 @@ Não use tabelas, apenas o formato de cabeçalho ### para cada exercício. Forma
         for (const day of input.days) {
           const result = await db.saveAiWorkout({
             userId: ctx.user.id,
-            type: "musculacao",
+            type: day.focus === "calistenia" ? "calistenia" : "musculacao",
             title: day.title,
             content: day.content,
             athleteName: input.referenceName,
